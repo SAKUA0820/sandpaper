@@ -12,6 +12,10 @@ final class SandingMotionDetector {
     private var smoothedIntensity = 0.0
     private var smoothedRoughness = 0.35
     private var smoothedContact = 0.0
+    private var strokeAxis = SIMD3<Double>(1, 0, 0)
+    private var lastStrokeDirection = 0
+    private var lastDirectionChangeTimestamp: TimeInterval?
+    private var strokeRhythm = 0.0
 
     init() {
         queue.name = "SphereSander.Motion"
@@ -45,6 +49,10 @@ final class SandingMotionDetector {
         smoothedIntensity = 0
         smoothedRoughness = 0.35
         smoothedContact = 0
+        strokeAxis = SIMD3<Double>(1, 0, 0)
+        lastStrokeDirection = 0
+        lastDirectionChangeTimestamp = nil
+        strokeRhythm = 0
     }
 
     private func process(_ motion: CMDeviceMotion) {
@@ -60,7 +68,7 @@ final class SandingMotionDetector {
         let deltaAcceleration = acceleration - previousAcceleration
         previousAcceleration = acceleration
 
-        let lateralAcceleration = sqrt(acceleration.x * acceleration.x + acceleration.y * acceleration.y)
+        let strokeAccelerationMagnitude = magnitude(acceleration)
         let jerk = magnitude(deltaAcceleration) / dt
         let rotation = sqrt(
             motion.rotationRate.x * motion.rotationRate.x
@@ -68,25 +76,87 @@ final class SandingMotionDetector {
             + motion.rotationRate.z * motion.rotationRate.z
         )
 
-        let screenNormalAlignment = abs(motion.gravity.z).clamped(to: 0...1)
-        let strokeEnergy = lateralAcceleration * 0.78 + rotation * 0.22 + jerk * 0.018
-        let rawContact = ((strokeEnergy - 0.10) / 1.12).clamped(to: 0...1)
-            * (0.42 + screenNormalAlignment * 0.58)
-        let rawIntensity = ((strokeEnergy - 0.06) / 1.35).clamped(to: 0...1)
-        let rawRoughness = (0.28 + min(jerk / 45.0, 0.72)).clamped(to: 0...1)
+        updateStrokeRhythm(
+            accelerationVector: acceleration,
+            accelerationMagnitude: strokeAccelerationMagnitude,
+            timestamp: timestamp,
+            dt: dt
+        )
 
-        smoothedContact = smooth(smoothedContact, toward: rawContact, rise: 0.28, fall: 0.13)
-        smoothedIntensity = smooth(smoothedIntensity, toward: rawIntensity * smoothedContact, rise: 0.32, fall: 0.16)
-        smoothedRoughness = smooth(smoothedRoughness, toward: rawRoughness, rise: 0.22, fall: 0.08)
+        let strokeEnergy = strokeAccelerationMagnitude * 0.95 + rotation * 0.07 + jerk * 0.012
+        let rawMotion = ((strokeEnergy - 0.022) / 0.32).clamped(to: 0...1)
+        let rhythmGate = ((strokeRhythm - 0.10) / 0.38).clamped(to: 0...1)
+        let rawContact = rawMotion * rhythmGate
+        let rawRoughness = (0.52 + min(jerk / 52.0, 0.34) + rhythmGate * 0.14).clamped(to: 0...1)
+        let shapedIntensity = (0.14 + sqrt(rawMotion) * 0.86) * rawContact
+
+        smoothedContact = smooth(smoothedContact, toward: rawContact, rise: 0.36, fall: 0.18)
+        smoothedIntensity = smooth(smoothedIntensity, toward: shapedIntensity, rise: 0.40, fall: 0.22)
+        smoothedRoughness = smooth(smoothedRoughness, toward: rawRoughness, rise: 0.24, fall: 0.10)
 
         onSignal?(
             SandingSignal(
                 intensity: smoothedIntensity,
                 roughness: smoothedRoughness,
-                strokeSpeed: lateralAcceleration,
+                strokeSpeed: strokeAccelerationMagnitude,
                 contactConfidence: smoothedContact
             )
         )
+    }
+
+    private func updateStrokeRhythm(
+        accelerationVector: SIMD3<Double>,
+        accelerationMagnitude: Double,
+        timestamp: TimeInterval,
+        dt: TimeInterval
+    ) {
+        if accelerationMagnitude > 0.014 {
+            var normalized = accelerationVector / accelerationMagnitude
+
+            if dot(normalized, strokeAxis) < 0 {
+                normalized = -normalized
+            }
+
+            let blendedAxis = strokeAxis * 0.86 + normalized * 0.14
+
+            if magnitude(blendedAxis) > 0.001 {
+                strokeAxis = normalize(blendedAxis)
+            }
+        }
+
+        let strokeAcceleration = dot(accelerationVector, strokeAxis)
+        let directionThreshold = 0.014
+        let direction: Int
+
+        if strokeAcceleration > directionThreshold {
+            direction = 1
+        } else if strokeAcceleration < -directionThreshold {
+            direction = -1
+        } else {
+            direction = 0
+        }
+
+        if direction != 0, lastStrokeDirection != 0, direction != lastStrokeDirection {
+            if let lastDirectionChangeTimestamp {
+                let interval = timestamp - lastDirectionChangeTimestamp
+
+                if (0.07...0.70).contains(interval) {
+                    strokeRhythm = min(1.0, strokeRhythm + 0.46)
+                } else if interval < 0.95 {
+                    strokeRhythm = min(1.0, strokeRhythm + 0.16)
+                }
+            } else {
+                strokeRhythm = min(1.0, strokeRhythm + 0.22)
+            }
+
+            lastDirectionChangeTimestamp = timestamp
+        }
+
+        if direction != 0 {
+            lastStrokeDirection = direction
+        }
+
+        strokeRhythm = max(0, strokeRhythm - dt * 0.74)
     }
 
     private func smooth(_ current: Double, toward target: Double, rise: Double, fall: Double) -> Double {

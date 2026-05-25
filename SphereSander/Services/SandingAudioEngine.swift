@@ -11,6 +11,8 @@ final class SandingAudioEngine {
     private var currentAmplitude: Float = 0
     private var targetAmplitude: Float = 0
     private var targetRoughness: Float = 0.35
+    private var dustNoise = 0.0
+    private var woodBody = 0.0
 
     func start() throws {
         if sourceNode == nil {
@@ -36,7 +38,7 @@ final class SandingAudioEngine {
 
     func update(with signal: SandingSignal) {
         targetAmplitude = signal.isContacting
-            ? Float((0.035 + signal.intensity * 0.22).clamped(to: 0...0.28))
+            ? Float((0.018 + signal.intensity * 0.12).clamped(to: 0...0.16))
             : 0
         targetRoughness = Float(signal.roughness.clamped(to: 0...1))
     }
@@ -52,21 +54,26 @@ final class SandingAudioEngine {
 
             let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
             let roughness = Double(self.targetRoughness)
-            let grainRate = 80.0 + roughness * 520.0
-            let gateThreshold = 0.78 - roughness * 0.42
+            let grainRate = 34.0 + roughness * 150.0
+            let gateDepth = 0.28 + roughness * 0.42
 
             for frame in 0..<Int(frameCount) {
-                self.currentAmplitude += (self.targetAmplitude - self.currentAmplitude) * 0.0025
+                self.currentAmplitude += (self.targetAmplitude - self.currentAmplitude) * 0.0018
                 self.scrapePhase += (Double.pi * 2.0 * grainRate) / self.sampleRate
 
                 if self.scrapePhase > Double.pi * 2.0 {
                     self.scrapePhase -= Double.pi * 2.0
                 }
 
-                let gate = sin(self.scrapePhase) > gateThreshold ? 1.0 : 0.26
-                let noise = Double(self.nextWhiteNoise())
-                let filtered = noise * gate * Double(self.currentAmplitude)
-                let sample = Float(filtered).clamped(to: -0.35...0.35)
+                let white = Double(self.nextWhiteNoise())
+                self.dustNoise += (white - self.dustNoise) * (0.035 + roughness * 0.035)
+                self.woodBody += (self.dustNoise - self.woodBody) * 0.018
+
+                let grain = (sin(self.scrapePhase) + 1.0) * 0.5
+                let gate = 1.0 - gateDepth + grain * gateDepth
+                let fineDust = (white - self.dustNoise) * 0.055 * roughness
+                let scrape = self.woodBody * 1.25 + self.dustNoise * 0.42 + fineDust
+                let sample = Float(scrape * gate * Double(self.currentAmplitude)).clamped(to: -0.20...0.20)
 
                 for bufferIndex in 0..<buffers.count {
                     guard let pointer = buffers[bufferIndex].mData?.assumingMemoryBound(to: Float.self) else {
