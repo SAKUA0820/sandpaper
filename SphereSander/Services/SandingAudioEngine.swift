@@ -38,7 +38,7 @@ final class SandingAudioEngine {
 
     func update(with signal: SandingSignal) {
         targetAmplitude = signal.isContacting
-            ? Float((0.018 + signal.intensity * 0.12).clamped(to: 0...0.16))
+            ? Float((0.024 + signal.intensity * 0.20).clamped(to: 0...0.26))
             : 0
         targetRoughness = Float(signal.roughness.clamped(to: 0...1))
     }

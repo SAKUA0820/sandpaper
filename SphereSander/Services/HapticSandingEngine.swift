@@ -38,8 +38,8 @@ final class HapticSandingEngine {
     func update(with signal: SandingSignal) {
         guard Self.isSupported, shouldPlay else { return }
 
-        let intensity = Float((signal.isContacting ? 0.20 + signal.intensity * 0.68 : 0).clamped(to: 0...1))
-        let sharpness = Float((0.46 + signal.roughness * 0.42).clamped(to: 0...1))
+        let intensity = Float((signal.isContacting ? 0.26 + signal.intensity * 0.72 : 0).clamped(to: 0...1))
+        let sharpness = Float((0.50 + signal.roughness * 0.42).clamped(to: 0...1))
         let parameters = [
             CHHapticDynamicParameter(
                 parameterID: .hapticIntensityControl,

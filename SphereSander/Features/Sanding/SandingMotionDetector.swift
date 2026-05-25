@@ -12,10 +12,11 @@ final class SandingMotionDetector {
     private var smoothedIntensity = 0.0
     private var smoothedRoughness = 0.35
     private var smoothedContact = 0.0
-    private var strokeAxis = SIMD3<Double>(1, 0, 0)
-    private var lastStrokeDirection = 0
-    private var lastDirectionChangeTimestamp: TimeInterval?
-    private var strokeRhythm = 0.0
+    private var activityHold = 0.0
+    private var activationCharge = 0.0
+    private var scrapePulseCharge = 0.0
+    private var lastScrapePulseTimestamp: TimeInterval?
+    private var scrapePulseArmed = true
 
     init() {
         queue.name = "SphereSander.Motion"
@@ -49,15 +50,17 @@ final class SandingMotionDetector {
         smoothedIntensity = 0
         smoothedRoughness = 0.35
         smoothedContact = 0
-        strokeAxis = SIMD3<Double>(1, 0, 0)
-        lastStrokeDirection = 0
-        lastDirectionChangeTimestamp = nil
-        strokeRhythm = 0
+        activityHold = 0
+        activationCharge = 0
+        scrapePulseCharge = 0
+        lastScrapePulseTimestamp = nil
+        scrapePulseArmed = true
     }
 
     private func process(_ motion: CMDeviceMotion) {
         let timestamp = motion.timestamp
-        let dt = min(max(timestamp - (lastTimestamp ?? timestamp), 1.0 / 120.0), 1.0 / 15.0)
+        let previousTimestamp = lastTimestamp
+        let dt = min(max(timestamp - (previousTimestamp ?? timestamp), 1.0 / 120.0), 1.0 / 15.0)
         lastTimestamp = timestamp
 
         let acceleration = SIMD3<Double>(
@@ -65,33 +68,41 @@ final class SandingMotionDetector {
             motion.userAcceleration.y,
             motion.userAcceleration.z
         )
+
+        guard previousTimestamp != nil else {
+            previousAcceleration = acceleration
+            onSignal?(.idle)
+            return
+        }
+
         let deltaAcceleration = acceleration - previousAcceleration
         previousAcceleration = acceleration
 
         let strokeAccelerationMagnitude = magnitude(acceleration)
-        let jerk = magnitude(deltaAcceleration) / dt
+        let jerk = min(magnitude(deltaAcceleration) / dt, 36.0)
         let rotation = sqrt(
             motion.rotationRate.x * motion.rotationRate.x
             + motion.rotationRate.y * motion.rotationRate.y
             + motion.rotationRate.z * motion.rotationRate.z
         )
 
-        updateStrokeRhythm(
-            accelerationVector: acceleration,
-            accelerationMagnitude: strokeAccelerationMagnitude,
+        let movementScore = ((strokeAccelerationMagnitude - 0.060) / 0.25).clamped(to: 0...1)
+        let textureScore = ((jerk - 2.30) / 11.0).clamped(to: 0...1)
+        let sandingScore = sqrt(movementScore * textureScore)
+        let strokeEnergy = strokeAccelerationMagnitude * 1.05 + rotation * 0.018 + jerk * 0.010
+        let rawPower = ((strokeEnergy - 0.082) / 0.35).clamped(to: 0...1)
+        let outputPower = max(rawPower, sandingScore)
+        let rawContact = updateActivityHold(
+            sandingScore: sandingScore,
+            outputPower: outputPower,
             timestamp: timestamp,
             dt: dt
         )
+        let rawRoughness = (0.52 + textureScore * 0.34 + rawContact * 0.12).clamped(to: 0...1)
+        let shapedIntensity = (0.22 + pow(outputPower, 0.70) * 0.78) * rawContact
 
-        let strokeEnergy = strokeAccelerationMagnitude * 0.95 + rotation * 0.07 + jerk * 0.012
-        let rawMotion = ((strokeEnergy - 0.022) / 0.32).clamped(to: 0...1)
-        let rhythmGate = ((strokeRhythm - 0.10) / 0.38).clamped(to: 0...1)
-        let rawContact = rawMotion * rhythmGate
-        let rawRoughness = (0.52 + min(jerk / 52.0, 0.34) + rhythmGate * 0.14).clamped(to: 0...1)
-        let shapedIntensity = (0.14 + sqrt(rawMotion) * 0.86) * rawContact
-
-        smoothedContact = smooth(smoothedContact, toward: rawContact, rise: 0.36, fall: 0.18)
-        smoothedIntensity = smooth(smoothedIntensity, toward: shapedIntensity, rise: 0.40, fall: 0.22)
+        smoothedContact = smooth(smoothedContact, toward: rawContact, rise: 0.38, fall: 0.11)
+        smoothedIntensity = smooth(smoothedIntensity, toward: shapedIntensity, rise: 0.42, fall: 0.14)
         smoothedRoughness = smooth(smoothedRoughness, toward: rawRoughness, rise: 0.24, fall: 0.10)
 
         onSignal?(
@@ -104,59 +115,62 @@ final class SandingMotionDetector {
         )
     }
 
-    private func updateStrokeRhythm(
-        accelerationVector: SIMD3<Double>,
-        accelerationMagnitude: Double,
+    private func updateActivityHold(
+        sandingScore: Double,
+        outputPower: Double,
         timestamp: TimeInterval,
         dt: TimeInterval
-    ) {
-        if accelerationMagnitude > 0.014 {
-            var normalized = accelerationVector / accelerationMagnitude
+    ) -> Double {
+        let startThreshold = 0.30
+        let keepThreshold = 0.15
+        let pulseGate = updateScrapePulseGate(sandingScore: sandingScore, timestamp: timestamp, dt: dt)
 
-            if dot(normalized, strokeAxis) < 0 {
-                normalized = -normalized
-            }
-
-            let blendedAxis = strokeAxis * 0.86 + normalized * 0.14
-
-            if magnitude(blendedAxis) > 0.001 {
-                strokeAxis = normalize(blendedAxis)
-            }
-        }
-
-        let strokeAcceleration = dot(accelerationVector, strokeAxis)
-        let directionThreshold = 0.014
-        let direction: Int
-
-        if strokeAcceleration > directionThreshold {
-            direction = 1
-        } else if strokeAcceleration < -directionThreshold {
-            direction = -1
+        if sandingScore > startThreshold, pulseGate > 0 {
+            activationCharge = min(1.0, activationCharge + dt * (0.75 + outputPower * 4.4) * pulseGate)
+        } else if outputPower > keepThreshold, activityHold > 0 {
+            activationCharge = max(0, activationCharge - dt * 1.10)
         } else {
-            direction = 0
+            activationCharge = max(0, activationCharge - dt * 4.2)
         }
 
-        if direction != 0, lastStrokeDirection != 0, direction != lastStrokeDirection {
-            if let lastDirectionChangeTimestamp {
-                let interval = timestamp - lastDirectionChangeTimestamp
+        let gate = ((activationCharge - 0.30) / 0.34).clamped(to: 0...1)
 
-                if (0.07...0.70).contains(interval) {
-                    strokeRhythm = min(1.0, strokeRhythm + 0.46)
-                } else if interval < 0.95 {
-                    strokeRhythm = min(1.0, strokeRhythm + 0.16)
+        if gate > 0 {
+            activityHold = max(activityHold * 0.84, (0.30 + outputPower * 0.70) * gate)
+        } else {
+            activityHold = max(0, activityHold - dt * 3.0)
+        }
+
+        return activityHold
+    }
+
+    private func updateScrapePulseGate(sandingScore: Double, timestamp: TimeInterval, dt: TimeInterval) -> Double {
+        let highThreshold = 0.42
+        let lowThreshold = 0.20
+
+        if sandingScore > highThreshold, scrapePulseArmed {
+            if let lastScrapePulseTimestamp {
+                let interval = timestamp - lastScrapePulseTimestamp
+
+                if (0.07...0.42).contains(interval) {
+                    scrapePulseCharge = min(1.0, scrapePulseCharge + 0.36)
+                } else if interval < 0.70 {
+                    scrapePulseCharge = min(1.0, scrapePulseCharge + 0.14)
+                } else {
+                    scrapePulseCharge = max(scrapePulseCharge, 0.08)
                 }
             } else {
-                strokeRhythm = min(1.0, strokeRhythm + 0.22)
+                scrapePulseCharge = max(scrapePulseCharge, 0.08)
             }
 
-            lastDirectionChangeTimestamp = timestamp
+            lastScrapePulseTimestamp = timestamp
+            scrapePulseArmed = false
+        } else if sandingScore < lowThreshold {
+            scrapePulseArmed = true
         }
 
-        if direction != 0 {
-            lastStrokeDirection = direction
-        }
-
-        strokeRhythm = max(0, strokeRhythm - dt * 0.74)
+        scrapePulseCharge = max(0, scrapePulseCharge - dt * 0.62)
+        return ((scrapePulseCharge - 0.40) / 0.38).clamped(to: 0...1)
     }
 
     private func smooth(_ current: Double, toward target: Double, rise: Double, fall: Double) -> Double {

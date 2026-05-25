@@ -7,7 +7,7 @@ struct SandingSignal: Equatable {
     var contactConfidence: Double
 
     var isContacting: Bool {
-        intensity > 0.018 && contactConfidence > 0.08
+        intensity > 0.040 && contactConfidence > 0.22
     }
 
     static let idle = SandingSignal(
