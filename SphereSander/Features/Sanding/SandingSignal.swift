@@ -5,6 +5,8 @@ struct SandingSignal: Equatable {
     var roughness: Double
     var strokeSpeed: Double
     var contactConfidence: Double
+    var dustDirectionX: Double
+    var dustDirectionY: Double
 
     var isContacting: Bool {
         intensity > 0.040 && contactConfidence > 0.22
@@ -14,7 +16,9 @@ struct SandingSignal: Equatable {
         intensity: 0,
         roughness: 0.35,
         strokeSpeed: 0,
-        contactConfidence: 0
+        contactConfidence: 0,
+        dustDirectionX: -1,
+        dustDirectionY: 0
     )
 }
 

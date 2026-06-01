@@ -17,6 +17,7 @@ final class SandingMotionDetector {
     private var scrapePulseCharge = 0.0
     private var lastScrapePulseTimestamp: TimeInterval?
     private var scrapePulseArmed = true
+    private var dustDirection = SIMD2<Double>(-1, 0)
 
     init() {
         queue.name = "SphereSander.Motion"
@@ -55,6 +56,7 @@ final class SandingMotionDetector {
         scrapePulseCharge = 0
         lastScrapePulseTimestamp = nil
         scrapePulseArmed = true
+        dustDirection = SIMD2<Double>(-1, 0)
     }
 
     private func process(_ motion: CMDeviceMotion) {
@@ -100,6 +102,7 @@ final class SandingMotionDetector {
         )
         let rawRoughness = (0.52 + textureScore * 0.34 + rawContact * 0.12).clamped(to: 0...1)
         let shapedIntensity = (0.22 + pow(outputPower, 0.70) * 0.78) * rawContact
+        let currentDustDirection = updateDustDirection(with: acceleration, contact: rawContact)
 
         smoothedContact = smooth(smoothedContact, toward: rawContact, rise: 0.38, fall: 0.11)
         smoothedIntensity = smooth(smoothedIntensity, toward: shapedIntensity, rise: 0.42, fall: 0.14)
@@ -110,7 +113,9 @@ final class SandingMotionDetector {
                 intensity: smoothedIntensity,
                 roughness: smoothedRoughness,
                 strokeSpeed: strokeAccelerationMagnitude,
-                contactConfidence: smoothedContact
+                contactConfidence: smoothedContact,
+                dustDirectionX: currentDustDirection.x,
+                dustDirectionY: currentDustDirection.y
             )
         )
     }
@@ -171,6 +176,25 @@ final class SandingMotionDetector {
 
         scrapePulseCharge = max(0, scrapePulseCharge - dt * 0.62)
         return ((scrapePulseCharge - 0.40) / 0.38).clamped(to: 0...1)
+    }
+
+    private func updateDustDirection(with acceleration: SIMD3<Double>, contact: Double) -> SIMD2<Double> {
+        let screenAcceleration = SIMD2<Double>(acceleration.x, -acceleration.y)
+        let screenMagnitude = length(screenAcceleration)
+
+        guard screenMagnitude > 0.018 else {
+            return dustDirection
+        }
+
+        let trailingDirection = -screenAcceleration / screenMagnitude
+        let response = contact > 0.08 ? 0.24 : 0.10
+        let blended = dustDirection * (1 - response) + trailingDirection * response
+
+        if length(blended) > 0.001 {
+            dustDirection = normalize(blended)
+        }
+
+        return dustDirection
     }
 
     private func smooth(_ current: Double, toward target: Double, rise: Double, fall: Double) -> Double {
