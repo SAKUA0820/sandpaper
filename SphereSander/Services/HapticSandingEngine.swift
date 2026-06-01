@@ -38,8 +38,8 @@ final class HapticSandingEngine {
     func update(with signal: SandingSignal) {
         guard Self.isSupported, shouldPlay else { return }
 
-        let intensity = Float((signal.isContacting ? signal.intensity : 0).clamped(to: 0...1))
-        let sharpness = Float((0.22 + signal.roughness * 0.78).clamped(to: 0...1))
+        let intensity = Float((signal.isContacting ? 0.26 + signal.intensity * 0.72 : 0).clamped(to: 0...1))
+        let sharpness = Float((0.50 + signal.roughness * 0.42).clamped(to: 0...1))
         let parameters = [
             CHHapticDynamicParameter(
                 parameterID: .hapticIntensityControl,
@@ -91,22 +91,22 @@ final class HapticSandingEngine {
             CHHapticEvent(
                 eventType: .hapticContinuous,
                 parameters: [
-                    CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.26),
-                    CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.52)
+                    CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.20),
+                    CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.54)
                 ],
                 relativeTime: 0,
                 duration: loopDuration
             )
         ]
 
-        let spacing = 0.038
+        let spacing = 0.052
         let count = Int(loopDuration / spacing)
 
         for index in 0..<count {
             let time = Double(index) * spacing
             let noise = abs(sin(Double(index) * 1.731))
-            let intensity = Float(0.10 + noise * 0.32)
-            let sharpness = Float(0.56 + abs(sin(Double(index) * 0.873)) * 0.38)
+            let intensity = Float(0.22 + noise * 0.50)
+            let sharpness = Float(0.52 + abs(sin(Double(index) * 0.873)) * 0.30)
 
             events.append(
                 CHHapticEvent(
